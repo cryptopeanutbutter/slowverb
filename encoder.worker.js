@@ -1,5 +1,6 @@
 // Encodes while recording, so stopping is quick even after an hour.
 const FLUSH_BYTES = 4 * 1024 * 1024;
+const MAX_WAV_DATA_BYTES = 0xffffffff - 36;
 let format, sampleRate, mp3, parts, pending, pendingBytes, dataBytes;
 
 function push(bytes) {
@@ -7,11 +8,15 @@ function push(bytes) {
   pending.push(bytes);
   pendingBytes += bytes.byteLength;
   dataBytes += bytes.byteLength;
+  if (!mp3 && dataBytes > MAX_WAV_DATA_BYTES) {
+    throw new Error('WAV recording exceeds 4 GB format limit');
+  }
   if (pendingBytes >= FLUSH_BYTES) flush();
 }
 
 // Blobs can live on disk, so long recordings don't pile up in memory.
 function flush() {
+  if (!pending.length) return;
   parts.push(new Blob(pending));
   pending = [];
   pendingBytes = 0;
@@ -37,9 +42,11 @@ function wavHeader() {
 const handlers = {
   start(m) {
     ({ format, sampleRate } = m);
+    mp3 = null;
+    failure = null;
     parts = []; pending = []; pendingBytes = dataBytes = 0;
     if (format === 'mp3') {
-      importScripts('vendor/lame.min.js');
+      if (!self.lamejs) importScripts('vendor/lame.min.js');
       mp3 = new lamejs.Mp3Encoder(2, sampleRate, 320);
     }
   },
@@ -56,6 +63,8 @@ const handlers = {
     const blob = mp3
       ? new Blob(parts, { type: 'audio/mpeg' })
       : new Blob([wavHeader(), ...parts], { type: 'audio/wav' });
+    parts = [];
+    mp3 = null;
     postMessage({ blob });
   },
 };
@@ -63,9 +72,10 @@ const handlers = {
 let failure;
 onmessage = ({ data }) => {
   try {
-    if (!failure) return handlers[data.type](data);
+    if (!failure || data.type === 'start') return handlers[data.type](data);
   } catch (e) {
     failure = e.message || String(e);
+    parts = []; pending = []; pendingBytes = 0; mp3 = null;
   }
   if (data.type === 'stop') postMessage({ error: failure });
 };
