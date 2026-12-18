@@ -27,9 +27,16 @@ function makeImpulse(ctx, seconds = 3.2, preDelay = 0.018) {
 
 function getAudio() {
   return audio ??= (async () => {
-    const ctx = new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: 'interactive' });
-    await ctx.audioWorklet.addModule('tap.worklet.js');
-    return { ctx, impulse: makeImpulse(ctx) };
+    let ctx;
+    try {
+      ctx = new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: 'interactive' });
+      await ctx.audioWorklet.addModule('tap.worklet.js');
+      return { ctx, impulse: makeImpulse(ctx) };
+    } catch (err) {
+      audio = null;
+      if (ctx) ctx.close().catch(() => {});
+      throw err;
+    }
   })();
 }
 
@@ -48,7 +55,7 @@ function close(tabId) {
   clearTimeout(s.idle);
   s.stream.getTracks().forEach((t) => t.stop()); // the tab plays normally again
   for (const n of [s.source, s.dry, s.convolver, s.wet, s.tap]) n.disconnect();
-  if (!sessions.size) getAudio().then(({ ctx }) => { if (!sessions.size) ctx.suspend(); });
+  if (!sessions.size) getAudio().then(({ ctx }) => { if (!sessions.size) ctx.suspend(); }).catch(() => {});
 }
 
 // With no reverb and no recording there is nothing to do, so let go of the tab.
@@ -69,7 +76,10 @@ async function finish(s) {
     rec.worker.onerror = (e) => reject(new Error(e.message || 'Encoding failed'));
   });
   await new Promise((resolve) => {
-    const giveUp = setTimeout(resolve, 1500);
+    const giveUp = setTimeout(() => {
+      rec.onFlushed = null;
+      resolve();
+    }, 1500);
     rec.onFlushed = () => { clearTimeout(giveUp); resolve(); };
     s.tap.port.postMessage('stop');
   });
@@ -98,6 +108,7 @@ const handlers = {
     });
     const { ctx, impulse } = await getAudio();
     await ctx.resume();
+    if (sessions.has(tabId)) close(tabId);
     const s = {
       stream,
       source: ctx.createMediaStreamSource(stream),
